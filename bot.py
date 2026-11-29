@@ -1,5 +1,6 @@
 import os
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import telebot
 from dotenv import load_dotenv
@@ -7,7 +8,7 @@ from telebot import types
 
 import db
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
