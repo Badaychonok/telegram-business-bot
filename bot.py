@@ -4,7 +4,7 @@ from pathlib import Path
 
 import telebot
 from dotenv import load_dotenv
-from telebot import types
+from telebot import apihelper, types
 
 import db
 from texts import TEXTS, name
@@ -14,6 +14,10 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 BUSINESS = os.environ.get("BUSINESS_NAME", "Барбершоп «Демо»")
+
+apihelper.RETRY_ON_ERROR = True
+apihelper.MAX_RETRIES = 4
+apihelper.RETRY_TIMEOUT = 1
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML", threaded=False)
 db.init()

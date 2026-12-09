@@ -19,7 +19,10 @@ def webhook():
     if request.headers.get("content-type") != "application/json":
         abort(403)
     update = telebot.types.Update.de_json(request.get_data().decode("utf-8"))
-    bot.process_new_updates([update])
+    try:
+        bot.process_new_updates([update])
+    except Exception:
+        app.logger.exception("update failed")
     return ""
 
 
