@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from telebot import types
 
 import db
+from texts import TEXTS, name
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
@@ -17,26 +18,39 @@ BUSINESS = os.environ.get("BUSINESS_NAME", "Барбершоп «Демо»")
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML", threaded=False)
 db.init()
 
-WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 SLOTS = [f"{h:02d}:00" for h in range(10, 20)]
 state = {}
 
-BTN_BOOK = "📅 Записаться"
-BTN_SHOP = "🛒 Магазин"
-BTN_MY = "📋 Мои записи"
-BTN_CART = "🧺 Корзина"
-BTN_ABOUT = "ℹ️ О боте"
+
+def lang_of(user_id):
+    return db.get_lang(user_id) or "ru"
 
 
-def money(value):
-    return f"{value:,}".replace(",", " ") + " сум"
+def t(user_id, key, **kwargs):
+    text = TEXTS[lang_of(user_id)][key]
+    return text.format(**kwargs) if kwargs else text
 
 
-def main_menu():
+def buttons(key):
+    return {TEXTS[lang][key] for lang in TEXTS}
+
+
+def is_btn(key):
+    return lambda m: m.text in buttons(key)
+
+
+MENU_BUTTONS = set().union(*(buttons(k) for k in ("btn_book", "btn_shop", "btn_my", "btn_cart", "btn_about", "btn_lang")))
+
+
+def money(user_id, value):
+    return f"{value:,}".replace(",", " ") + " " + t(user_id, "currency")
+
+
+def main_menu(user_id):
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row(BTN_BOOK, BTN_SHOP)
-    kb.row(BTN_MY, BTN_CART)
-    kb.row(BTN_ABOUT)
+    kb.row(t(user_id, "btn_book"), t(user_id, "btn_shop"))
+    kb.row(t(user_id, "btn_my"), t(user_id, "btn_cart"))
+    kb.row(t(user_id, "btn_about"), t(user_id, "btn_lang"))
     return kb
 
 
@@ -47,8 +61,12 @@ def inline(rows):
     return kb
 
 
-def day_label(d):
-    return f"{WEEKDAYS[d.weekday()]}, {d.strftime('%d.%m')}"
+def day_label(user_id, d):
+    return f"{t(user_id, 'weekdays')[d.weekday()]}, {d.strftime('%d.%m')}"
+
+
+def when_label(user_id, day, time):
+    return f"{day_label(user_id, date.fromisoformat(day))} {t(user_id, 'at')} {time}"
 
 
 def notify_admin(text, kb=None):
@@ -56,41 +74,59 @@ def notify_admin(text, kb=None):
         bot.send_message(ADMIN_ID, text, reply_markup=kb)
 
 
+def lang_keyboard():
+    return inline([[("🇷🇺 Русский", "lang:ru"), ("🇺🇿 O'zbekcha", "lang:uz")]])
+
+
+def send_welcome(chat_id, user):
+    bot.send_message(
+        chat_id,
+        t(user.id, "welcome", name=user.first_name, business=name(lang_of(user.id), BUSINESS)),
+        reply_markup=main_menu(user.id),
+    )
+
+
 @bot.message_handler(commands=["start"])
 def start(message):
     state.pop(message.from_user.id, None)
-    bot.send_message(
-        message.chat.id,
-        f"Здравствуйте, {message.from_user.first_name}! 👋\n\n"
-        f"Это бот <b>{BUSINESS}</b>.\n"
-        "Здесь можно записаться на услугу за минуту и заказать товары с доставкой.\n\n"
-        "Выберите, что нужно, в меню ниже.",
-        reply_markup=main_menu(),
-    )
+    if not db.get_lang(message.from_user.id):
+        bot.send_message(message.chat.id, "Выберите язык / Tilni tanlang:", reply_markup=lang_keyboard())
+        return
+    send_welcome(message.chat.id, message.from_user)
 
 
-@bot.message_handler(func=lambda m: m.text == BTN_ABOUT)
+@bot.message_handler(commands=["lang"])
+@bot.message_handler(func=is_btn("btn_lang"))
+def choose_lang(message):
+    bot.send_message(message.chat.id, "Выберите язык / Tilni tanlang:", reply_markup=lang_keyboard())
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("lang:"))
+def set_lang(call):
+    db.set_lang(call.from_user.id, call.data.split(":")[1])
+    bot.edit_message_text(t(call.from_user.id, "lang_saved"), call.message.chat.id, call.message.message_id)
+    send_welcome(call.message.chat.id, call.from_user)
+
+
+@bot.message_handler(func=is_btn("btn_about"))
 def about(message):
-    bot.send_message(
-        message.chat.id,
-        "<b>Демо-бот для бизнеса</b>\n\n"
-        "• запись на услуги со свободными слотами\n"
-        "• подтверждение записи администратором\n"
-        "• магазин с корзиной и оформлением заказа\n"
-        "• уведомления о заявках владельцу\n"
-        "• панель администратора: /admin\n\n"
-        "Разработка: Эмиль Бадаев, @badaychonok",
-    )
+    bot.send_message(message.chat.id, t(message.from_user.id, "about"))
 
 
-@bot.message_handler(func=lambda m: m.text == BTN_BOOK)
+def service_rows(user_id):
+    lang = lang_of(user_id)
+    return [[(f"{name(lang, s['title'])} · {money(user_id, s['price'])}", f"svc:{s['id']}")] for s in db.services()]
+
+
+@bot.message_handler(func=is_btn("btn_book"))
 def book_start(message):
-    rows = [[(f"{s['title']} · {money(s['price'])}", f"svc:{s['id']}")] for s in db.services()]
-    bot.send_message(message.chat.id, "Выберите услугу:", reply_markup=inline(rows))
+    uid = message.from_user.id
+    bot.send_message(message.chat.id, t(uid, "choose_service"), reply_markup=inline(service_rows(uid)))
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("svc:"))
 def book_service(call):
+    uid = call.from_user.id
     service_id = int(call.data.split(":")[1])
     s = db.service(service_id)
     days, d = [], date.today()
@@ -98,54 +134,60 @@ def book_service(call):
         if d.weekday() != 6:
             days.append(d)
         d += timedelta(days=1)
-    rows = [[(day_label(x), f"day:{service_id}:{x.isoformat()}") for x in days[i:i + 2]] for i in range(0, 7, 2)]
-    rows.append([("← Назад к услугам", "back:services")])
+    rows = [[(day_label(uid, x), f"day:{service_id}:{x.isoformat()}") for x in days[i:i + 2]] for i in range(0, 7, 2)]
+    rows.append([(t(uid, "back_services"), "back:services")])
     bot.edit_message_text(
-        f"<b>{s['title']}</b>\n{money(s['price'])} · {s['minutes']} мин\n\nВыберите день:",
+        f"<b>{name(lang_of(uid), s['title'])}</b>\n{money(uid, s['price'])} · {s['minutes']} {t(uid, 'minutes')}\n\n"
+        f"{t(uid, 'choose_day')}",
         call.message.chat.id, call.message.message_id, reply_markup=inline(rows),
     )
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "back:services")
 def back_services(call):
-    rows = [[(f"{s['title']} · {money(s['price'])}", f"svc:{s['id']}")] for s in db.services()]
-    bot.edit_message_text("Выберите услугу:", call.message.chat.id, call.message.message_id, reply_markup=inline(rows))
+    uid = call.from_user.id
+    bot.edit_message_text(
+        t(uid, "choose_service"), call.message.chat.id, call.message.message_id, reply_markup=inline(service_rows(uid))
+    )
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("day:"))
 def book_day(call):
+    uid = call.from_user.id
     _, service_id, day = call.data.split(":")
     busy = db.busy_times(day)
     now = datetime.now()
-    free = [t for t in SLOTS if t not in busy and not (day == now.date().isoformat() and int(t[:2]) <= now.hour)]
+    free = [x for x in SLOTS if x not in busy and not (day == now.date().isoformat() and int(x[:2]) <= now.hour)]
     if not free:
-        bot.answer_callback_query(call.id, "На этот день всё занято, выберите другой", show_alert=True)
+        bot.answer_callback_query(call.id, t(uid, "day_full"), show_alert=True)
         return
-    rows = [[(t, f"time:{service_id}:{day}:{t}") for t in free[i:i + 4]] for i in range(0, len(free), 4)]
-    rows.append([("← Другой день", f"svc:{service_id}")])
-    d = date.fromisoformat(day)
+    rows = [[(x, f"time:{service_id}:{day}:{x}") for x in free[i:i + 4]] for i in range(0, len(free), 4)]
+    rows.append([(t(uid, "other_day"), f"svc:{service_id}")])
     bot.edit_message_text(
-        f"{day_label(d)} — свободное время:", call.message.chat.id, call.message.message_id, reply_markup=inline(rows)
+        t(uid, "free_time", day=day_label(uid, date.fromisoformat(day))),
+        call.message.chat.id, call.message.message_id, reply_markup=inline(rows),
     )
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("time:"))
 def book_time(call):
+    uid = call.from_user.id
     _, service_id, day, hh, mm = call.data.split(":")
     time = f"{hh}:{mm}"
     if time in db.busy_times(day):
-        bot.answer_callback_query(call.id, "Это время только что заняли, выберите другое", show_alert=True)
+        bot.answer_callback_query(call.id, t(uid, "time_taken"), show_alert=True)
         return
-    state[call.from_user.id] = {"flow": "book", "step": "name", "service_id": int(service_id), "day": day, "time": time}
+    state[uid] = {"flow": "book", "step": "name", "service_id": int(service_id), "day": day, "time": time}
     bot.edit_message_text(
-        f"Вы выбрали {day_label(date.fromisoformat(day))} в {time}.", call.message.chat.id, call.message.message_id
+        t(uid, "you_chose", day=day_label(uid, date.fromisoformat(day)), time=time),
+        call.message.chat.id, call.message.message_id,
     )
-    bot.send_message(call.message.chat.id, "Как вас зовут?", reply_markup=types.ReplyKeyboardRemove())
+    bot.send_message(call.message.chat.id, t(uid, "ask_name"), reply_markup=types.ReplyKeyboardRemove())
 
 
-def phone_keyboard():
+def phone_keyboard(user_id):
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True, one_time_keyboard=True)
-    kb.add(types.KeyboardButton("📱 Отправить мой номер", request_contact=True))
+    kb.add(types.KeyboardButton(t(user_id, "btn_phone"), request_contact=True))
     return kb
 
 
@@ -155,15 +197,15 @@ def got_contact(message):
 
 
 @bot.message_handler(
-    func=lambda m: m.from_user.id in state and m.text and not m.text.startswith("/")
-    and m.text not in (BTN_BOOK, BTN_SHOP, BTN_MY, BTN_CART, BTN_ABOUT)
+    func=lambda m: m.from_user.id in state and m.text and not m.text.startswith("/") and m.text not in MENU_BUTTONS
 )
 def flow(message):
-    st = state[message.from_user.id]
+    uid = message.from_user.id
+    st = state[uid]
     if st["step"] == "name":
         st["name"] = message.text.strip()[:60]
         st["step"] = "phone"
-        bot.send_message(message.chat.id, "Оставьте номер телефона: нажмите кнопку или напишите его.", reply_markup=phone_keyboard())
+        bot.send_message(message.chat.id, t(uid, "ask_phone"), reply_markup=phone_keyboard(uid))
     elif st["step"] == "phone":
         handle_phone(message, message.text)
     elif st["step"] == "address":
@@ -172,54 +214,57 @@ def flow(message):
 
 
 def handle_phone(message, phone):
-    st = state.get(message.from_user.id)
+    uid = message.from_user.id
+    st = state.get(uid)
     if not st or st["step"] != "phone":
         return
     digits = "".join(ch for ch in phone if ch.isdigit())
     if len(digits) < 9:
-        bot.send_message(message.chat.id, "Похоже, номер неполный. Напишите его целиком, например +998 90 123 45 67.")
+        bot.send_message(message.chat.id, t(uid, "bad_phone"))
         return
     st["phone"] = phone
     if st["flow"] == "book":
         finish_booking(message, st)
     else:
         st["step"] = "address"
-        bot.send_message(message.chat.id, "Куда доставить заказ? Напишите адрес.", reply_markup=types.ReplyKeyboardRemove())
+        bot.send_message(message.chat.id, t(uid, "ask_address"), reply_markup=types.ReplyKeyboardRemove())
 
 
 def finish_booking(message, st):
+    uid = message.from_user.id
     if st["time"] in db.busy_times(st["day"]):
-        state.pop(message.from_user.id, None)
-        bot.send_message(message.chat.id, "Пока вы заполняли данные, это время заняли. Выберите другое.", reply_markup=main_menu())
+        state.pop(uid, None)
+        bot.send_message(message.chat.id, t(uid, "slot_lost"), reply_markup=main_menu(uid))
         return
-    booking_id = db.add_booking(message.from_user.id, st["service_id"], st["day"], st["time"], st["name"], st["phone"])
-    state.pop(message.from_user.id, None)
+    booking_id = db.add_booking(uid, st["service_id"], st["day"], st["time"], st["name"], st["phone"])
+    state.pop(uid, None)
     b = db.booking(booking_id)
-    when = f"{day_label(date.fromisoformat(b['day']))} в {b['time']}"
     bot.send_message(
         message.chat.id,
-        f"✅ <b>Вы записаны!</b>\n\n{b['service']}\n{when}\n{money(b['price'])}\n\n"
-        "Администратор подтвердит запись, и вам придёт сообщение. Отменить запись можно в разделе «Мои записи».",
-        reply_markup=main_menu(),
+        t(uid, "booked", service=name(lang_of(uid), b["service"]), when=when_label(uid, b["day"], b["time"]),
+          price=money(uid, b["price"])),
+        reply_markup=main_menu(uid),
     )
     notify_admin(
-        f"🆕 <b>Новая запись #{b['id']}</b>\n\n{b['service']}\n{when}\nКлиент: {b['name']}\nТелефон: {b['phone']}",
+        f"🆕 <b>Новая запись #{b['id']}</b>\n\n{b['service']}\n{when_label(ADMIN_ID, b['day'], b['time'])}\n"
+        f"Клиент: {b['name']}\nТелефон: {b['phone']}",
         inline([[("✅ Подтвердить", f"adm_ok:{b['id']}"), ("❌ Отменить", f"adm_no:{b['id']}")]]),
     )
 
 
-@bot.message_handler(func=lambda m: m.text == BTN_MY)
+@bot.message_handler(func=is_btn("btn_my"))
 def my_bookings(message):
-    rows = db.user_bookings(message.from_user.id, date.today().isoformat())
+    uid = message.from_user.id
+    rows = db.user_bookings(uid, date.today().isoformat())
     if not rows:
-        bot.send_message(message.chat.id, "У вас пока нет предстоящих записей. Нажмите «📅 Записаться».")
+        bot.send_message(message.chat.id, t(uid, "no_bookings"))
         return
-    status = {"new": "ждёт подтверждения", "confirmed": "подтверждена"}
     for b in rows:
+        status = t(uid, f"status_{b['status']}") if b["status"] in ("new", "confirmed") else b["status"]
         bot.send_message(
             message.chat.id,
-            f"<b>{b['service']}</b>\n{day_label(date.fromisoformat(b['day']))} в {b['time']}\nСтатус: {status.get(b['status'], b['status'])}",
-            reply_markup=inline([[("Отменить запись", f"cancel:{b['id']}")]]),
+            f"<b>{name(lang_of(uid), b['service'])}</b>\n{when_label(uid, b['day'], b['time'])}\n{t(uid, 'status')}: {status}",
+            reply_markup=inline([[(t(uid, "cancel_btn"), f"cancel:{b['id']}")]]),
         )
 
 
@@ -229,7 +274,7 @@ def cancel_booking(call):
     if not b or b["user_id"] != call.from_user.id:
         return
     db.set_booking_status(b["id"], "cancelled")
-    bot.edit_message_text("Запись отменена.", call.message.chat.id, call.message.message_id)
+    bot.edit_message_text(t(call.from_user.id, "cancelled"), call.message.chat.id, call.message.message_id)
     notify_admin(f"Клиент отменил запись #{b['id']}: {b['service']}, {b['day']} {b['time']}")
 
 
@@ -240,64 +285,77 @@ def admin_decide(call):
     ok = call.data.startswith("adm_ok:")
     b = db.booking(int(call.data.split(":")[1]))
     db.set_booking_status(b["id"], "confirmed" if ok else "cancelled")
-    when = f"{day_label(date.fromisoformat(b['day']))} в {b['time']}"
     bot.edit_message_text(
         call.message.html_text + ("\n\n✅ Подтверждено" if ok else "\n\n❌ Отменено"),
         call.message.chat.id, call.message.message_id,
     )
+    uid = b["user_id"]
+    when = when_label(uid, b["day"], b["time"])
     bot.send_message(
-        b["user_id"],
-        f"✅ Ваша запись подтверждена: {b['service']}, {when}. Ждём вас!" if ok
-        else f"К сожалению, запись на {when} отменена. Выберите, пожалуйста, другое время.",
+        uid,
+        t(uid, "confirmed_msg", service=name(lang_of(uid), b["service"]), when=when) if ok
+        else t(uid, "rejected_msg", when=when),
     )
 
 
-@bot.message_handler(func=lambda m: m.text == BTN_SHOP)
+def category_rows(user_id):
+    lang = lang_of(user_id)
+    return [[(name(lang, c), f"cat:{c}")] for c in db.categories()]
+
+
+@bot.message_handler(func=is_btn("btn_shop"))
 def shop(message):
-    rows = [[(c, f"cat:{c}")] for c in db.categories()]
-    bot.send_message(message.chat.id, "Выберите раздел каталога:", reply_markup=inline(rows))
+    uid = message.from_user.id
+    bot.send_message(message.chat.id, t(uid, "choose_cat"), reply_markup=inline(category_rows(uid)))
 
 
-def product_rows(category):
-    rows = [[(f"{p['title']} · {money(p['price'])}", f"add:{p['id']}")] for p in db.products(category)]
-    rows.append([("🧺 Корзина", "cart"), ("← Разделы", "cats")])
+def product_rows(user_id, category):
+    lang = lang_of(user_id)
+    rows = [[(f"{name(lang, p['title'])} · {money(user_id, p['price'])}", f"add:{p['id']}")] for p in db.products(category)]
+    rows.append([(t(user_id, "btn_cart"), "cart"), (t(user_id, "btn_sections"), "cats")])
     return rows
 
 
 @bot.callback_query_handler(func=lambda c: c.data == "cats")
 def cats(call):
-    rows = [[(c, f"cat:{c}")] for c in db.categories()]
-    bot.edit_message_text("Выберите раздел каталога:", call.message.chat.id, call.message.message_id, reply_markup=inline(rows))
+    uid = call.from_user.id
+    bot.edit_message_text(
+        t(uid, "choose_cat"), call.message.chat.id, call.message.message_id, reply_markup=inline(category_rows(uid))
+    )
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("cat:"))
 def category(call):
-    name = call.data.split(":", 1)[1]
+    uid = call.from_user.id
+    cat = call.data.split(":", 1)[1]
     bot.edit_message_text(
-        f"<b>{name}</b>\nНажмите на товар, чтобы добавить его в корзину.",
-        call.message.chat.id, call.message.message_id, reply_markup=inline(product_rows(name)),
+        f"<b>{name(lang_of(uid), cat)}</b>\n{t(uid, 'cat_hint')}",
+        call.message.chat.id, call.message.message_id, reply_markup=inline(product_rows(uid, cat)),
     )
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("add:"))
 def add_to_cart(call):
+    uid = call.from_user.id
     p = db.product(int(call.data.split(":")[1]))
-    db.cart_add(call.from_user.id, p["id"])
-    bot.answer_callback_query(call.id, f"Добавлено: {p['title']}")
+    db.cart_add(uid, p["id"])
+    bot.answer_callback_query(call.id, t(uid, "added", title=name(lang_of(uid), p["title"])))
 
 
 def cart_view(user_id):
     items = db.cart(user_id)
     if not items:
-        return "Корзина пуста. Загляните в «🛒 Магазин».", None
-    lines = [f"{i['title']} × {i['qty']} = {money(i['price'] * i['qty'])}" for i in items]
+        return t(user_id, "cart_empty"), None
+    lang = lang_of(user_id)
+    lines = [f"{name(lang, i['title'])} × {i['qty']} = {money(user_id, i['price'] * i['qty'])}" for i in items]
     total = sum(i["price"] * i["qty"] for i in items)
-    rows = [[(f"➖ {i['title'][:22]}", f"dec:{i['id']}"), ("➕", f"inc:{i['id']}")] for i in items]
-    rows.append([("🗑 Очистить", "clear"), ("✅ Оформить заказ", "checkout")])
-    return "<b>Ваша корзина</b>\n\n" + "\n".join(lines) + f"\n\n<b>Итого: {money(total)}</b>", inline(rows)
+    rows = [[(f"➖ {name(lang, i['title'])[:22]}", f"dec:{i['id']}"), ("➕", f"inc:{i['id']}")] for i in items]
+    rows.append([(t(user_id, "btn_clear"), "clear"), (t(user_id, "btn_checkout"), "checkout")])
+    text = f"<b>{t(user_id, 'cart_title')}</b>\n\n" + "\n".join(lines)
+    return text + f"\n\n<b>{t(user_id, 'total')}: {money(user_id, total)}</b>", inline(rows)
 
 
-@bot.message_handler(func=lambda m: m.text == BTN_CART)
+@bot.message_handler(func=is_btn("btn_cart"))
 def cart_message(message):
     text, kb = cart_view(message.from_user.id)
     bot.send_message(message.chat.id, text, reply_markup=kb)
@@ -315,28 +373,31 @@ def cart_actions(call):
 
 @bot.callback_query_handler(func=lambda c: c.data == "checkout")
 def checkout(call):
-    if not db.cart(call.from_user.id):
-        bot.answer_callback_query(call.id, "Корзина пуста")
+    uid = call.from_user.id
+    if not db.cart(uid):
+        bot.answer_callback_query(call.id, t(uid, "cart_empty_short"))
         return
-    state[call.from_user.id] = {"flow": "order", "step": "name"}
-    bot.send_message(call.message.chat.id, "Оформляем заказ. Как вас зовут?", reply_markup=types.ReplyKeyboardRemove())
+    state[uid] = {"flow": "order", "step": "name"}
+    bot.send_message(call.message.chat.id, t(uid, "checkout"), reply_markup=types.ReplyKeyboardRemove())
 
 
 def finish_order(message, st):
-    items = db.cart(message.from_user.id)
+    uid = message.from_user.id
+    items = db.cart(uid)
     total = sum(i["price"] * i["qty"] for i in items)
     lines = "\n".join(f"{i['title']} × {i['qty']}" for i in items)
-    order_id = db.add_order(message.from_user.id, lines, total, st["name"], st["phone"], st["address"])
-    db.cart_clear(message.from_user.id)
-    state.pop(message.from_user.id, None)
+    order_id = db.add_order(uid, lines, total, st["name"], st["phone"], st["address"])
+    db.cart_clear(uid)
+    state.pop(uid, None)
+    lang = lang_of(uid)
+    user_lines = "\n".join(f"{name(lang, i['title'])} × {i['qty']}" for i in items)
     bot.send_message(
         message.chat.id,
-        f"✅ <b>Заказ #{order_id} принят!</b>\n\n{lines}\n\n<b>Итого: {money(total)}</b>\n"
-        "Мы свяжемся с вами для подтверждения доставки.",
-        reply_markup=main_menu(),
+        t(uid, "order_done", id=order_id, lines=user_lines, total=money(uid, total)),
+        reply_markup=main_menu(uid),
     )
     notify_admin(
-        f"🛒 <b>Новый заказ #{order_id}</b>\n\n{lines}\nИтого: {money(total)}\n\n"
+        f"🛒 <b>Новый заказ #{order_id}</b>\n\n{lines}\nИтого: {money(ADMIN_ID, total)}\n\n"
         f"Клиент: {st['name']}\nТелефон: {st['phone']}\nАдрес: {st['address']}",
         inline([[("✅ Принять", f"ord_ok:{order_id}"), ("❌ Отклонить", f"ord_no:{order_id}")]]),
     )
@@ -352,32 +413,27 @@ def order_decide(call):
     bot.edit_message_text(
         call.message.html_text + ("\n\n✅ Принят" if ok else "\n\n❌ Отклонён"), call.message.chat.id, call.message.message_id
     )
-    bot.send_message(
-        o["user_id"],
-        f"Ваш заказ #{o['id']} принят, скоро свяжемся по доставке." if ok
-        else f"К сожалению, заказ #{o['id']} не может быть выполнен. Мы свяжемся с вами.",
-    )
+    uid = o["user_id"]
+    bot.send_message(uid, t(uid, "order_ok" if ok else "order_no", id=o["id"]))
 
 
 @bot.message_handler(commands=["admin"])
 def admin(message):
-    if message.from_user.id != ADMIN_ID:
-        bot.send_message(
-            message.chat.id,
-            "Это раздел владельца бизнеса: записи на сегодня и новые заказы. "
-            "В демо-версии он доступен только разработчику.",
-        )
+    uid = message.from_user.id
+    if uid != ADMIN_ID:
+        bot.send_message(message.chat.id, t(uid, "admin_only"))
         return
     today = date.today()
-    lines = [f"<b>Записи на сегодня, {day_label(today)}:</b>"]
+    lines = [f"<b>Записи на сегодня, {day_label(uid, today)}:</b>"]
     bookings = db.bookings_for(today.isoformat())
     lines += [f"{b['time']} — {b['service']}, {b['name']}, {b['phone']}" for b in bookings] or ["нет записей"]
     lines.append("\n<b>Новые заказы:</b>")
     orders = db.new_orders()
-    lines += [f"#{o['id']} — {money(o['total'])}, {o['name']}, {o['phone']}" for o in orders] or ["нет новых заказов"]
+    lines += [f"#{o['id']} — {money(uid, o['total'])}, {o['name']}, {o['phone']}" for o in orders] or ["нет новых заказов"]
     bot.send_message(message.chat.id, "\n".join(lines))
 
 
 @bot.message_handler(func=lambda m: True)
 def fallback(message):
-    bot.send_message(message.chat.id, "Выберите действие в меню ниже 👇", reply_markup=main_menu())
+    uid = message.from_user.id
+    bot.send_message(message.chat.id, t(uid, "fallback"), reply_markup=main_menu(uid))

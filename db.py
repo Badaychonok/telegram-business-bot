@@ -39,6 +39,7 @@ def init():
                 id INTEGER PRIMARY KEY, user_id INTEGER, service_id INTEGER, day TEXT, time TEXT,
                 name TEXT, phone TEXT, status TEXT DEFAULT 'new', created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, lang TEXT);
             CREATE TABLE IF NOT EXISTS cart (user_id INTEGER, product_id INTEGER, qty INTEGER, PRIMARY KEY (user_id, product_id));
             CREATE TABLE IF NOT EXISTS orders (
                 id INTEGER PRIMARY KEY, user_id INTEGER, items TEXT, total INTEGER, name TEXT, phone TEXT,
@@ -50,6 +51,20 @@ def init():
             c.executemany("INSERT INTO services (title, price, minutes) VALUES (?, ?, ?)", SERVICES)
         if not c.execute("SELECT 1 FROM products").fetchone():
             c.executemany("INSERT INTO products (category, title, price) VALUES (?, ?, ?)", PRODUCTS)
+
+
+def get_lang(user_id):
+    with connect() as c:
+        row = c.execute("SELECT lang FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    return row["lang"] if row else None
+
+
+def set_lang(user_id, lang):
+    with connect() as c:
+        c.execute(
+            "INSERT INTO users (user_id, lang) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang",
+            (user_id, lang),
+        )
 
 
 def services():
