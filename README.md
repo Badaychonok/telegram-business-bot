@@ -1,4 +1,13 @@
-# Демо-бот для бизнеса
+<p align="center">
+  <img src="./assets/banner.svg" width="100%" alt="Business Bot">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-0b0f0c?style=flat-square&logo=python&logoColor=39d353">
+  <img src="https://img.shields.io/badge/pyTelegramBotAPI-0b0f0c?style=flat-square&logo=telegram&logoColor=39d353">
+  <img src="https://img.shields.io/badge/Flask-0b0f0c?style=flat-square&logo=flask&logoColor=39d353">
+  <img src="https://img.shields.io/badge/SQLite-0b0f0c?style=flat-square&logo=sqlite&logoColor=39d353">
+</p>
 
 Telegram-бот на Python (pyTelegramBotAPI): запись на услуги со свободными слотами и подтверждением администратором, магазин с корзиной и оформлением заказа, уведомления владельцу, панель /admin.
 
