@@ -9,7 +9,13 @@
   <img src="https://img.shields.io/badge/SQLite-0b0f0c?style=flat-square&logo=sqlite&logoColor=39d353">
 </p>
 
-Telegram-бот на Python (pyTelegramBotAPI): запись на услуги со свободными слотами и подтверждением администратором, магазин с корзиной и оформлением заказа, уведомления владельцу, панель /admin.
+Telegram-бот на Python (pyTelegramBotAPI): запись на услуги со свободными слотами и подтверждением администратором, магазин с корзиной и оформлением заказа, уведомления владельцу, панель /admin. Интерфейс на русском и узбекском.
+
+Демо: [@emildev_business_bot](https://t.me/emildev_business_bot) — работает 24/7.
+
+## Стек
+
+Python, pyTelegramBotAPI, Flask (вебхук), SQLite, PythonAnywhere.
 
 ## Запуск на компьютере
 
